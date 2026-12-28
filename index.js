@@ -35,6 +35,13 @@ const FINAL_CALL_MS = 15 * 60 * 1000;
 const EDIT_MIN_GAP_MS = 3000;
 const EDIT_REFRESH_MS = 5 * 60 * 1000;
 const HISTORY_KEEP = 30;
+const MAX_SCHEDULED_PER_CHAT = 10;
+const SCHEDULE_MAX_AHEAD_MS = 14 * 24 * 60 * 60 * 1000;
+const SCHEDULE_MIN_LEAD_MS = 30 * 1000;
+const SCHEDULE_HEADSUP_MS = 10 * 60 * 1000;
+const SCHEDULE_GRACE_MS = 15 * 60 * 1000;
+const DM_MAX_RECIPIENTS = 500;
+const FEED_KEEP = 30;
 const ROLE_TTL_MS = 5 * 60 * 1000;
 const ROLE_TTL_NEG_MS = 30 * 1000;
 const ALLOWED_UPDATES = ['message', 'callback_query', 'my_chat_member'];
@@ -58,7 +65,7 @@ let stopping = false;
 // SMALL HELPERS
 // ======================================================================
 class HttpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -129,7 +136,7 @@ async function tg(method, params = {}, { timeoutMs = 20000, retries = 2 } = {}) 
 // db.chats[chatId] = { id, title, type, username, seen, removed, totalRaids, totalRaiders }
 // db.raids[raidId] = see startRaid()
 const DB_FILE = path.join(DATA_DIR, 'raidbot.json');
-let db = { chats: {}, raids: {} };
+let db = { chats: {}, raids: {}, users: {}, scheduled: {} };
 
 function loadDb() {
   try {
@@ -138,6 +145,8 @@ function loadDb() {
       const p = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
       db.chats = p.chats || {};
       db.raids = p.raids || {};
+      db.users = p.users || {};
+      db.scheduled = p.scheduled || {};
     }
   } catch (e) {
     console.error('Could not read database, starting fresh:', e.message);
@@ -198,6 +207,45 @@ function intentUrls(raid) {
 // ======================================================================
 // RAID ENGINE
 // ======================================================================
+function cleanDuration(v, dflt = DEFAULT_DURATION_MIN) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n > 0 ? clamp(n, MIN_DURATION_MIN, MAX_DURATION_MIN) : dflt;
+}
+function cleanTargets(input, base = DEFAULT_TARGETS) {
+  const out = {};
+  for (const a of ACTIONS) {
+    const has = input && input[a] !== undefined && input[a] !== null && input[a] !== '';
+    const n = has ? Number(input[a]) : base[a];
+    out[a] = Number.isFinite(n) ? clamp(Math.round(n), 0, 100000) : base[a];
+  }
+  return out;
+}
+const cleanNote = (v) => String(v || '').trim().slice(0, 300);
+function cleanTemplates(v) {
+  const arr = Array.isArray(v) ? v : String(v || '').split('\n');
+  return arr.map((t) => String(t).trim().slice(0, 240)).filter(Boolean).slice(0, 10);
+}
+function settingsOf(chat) {
+  const s = (chat && chat.settings) || {};
+  return {
+    durationMin: cleanDuration(s.durationMin),
+    pin: s.pin !== false,
+    autoRemindMin: s.autoRemindMin ? clamp(Math.round(Number(s.autoRemindMin)) || 0, 10, 240) : 0,
+    targets: cleanTargets(s.targets || {})
+  };
+}
+function sanitizeForm(body, base) {
+  return {
+    durationMin: cleanDuration(body.durationMin, base.durationMin),
+    targets: cleanTargets(body.targets || {}, base.targets),
+    note: cleanNote(body.note),
+    templates: cleanTemplates(body.templates),
+    pin: body.pin !== false
+  };
+}
+const chatTitle = (chatId) => { const c = db.chats[String(chatId)]; return c ? c.title : 'your group'; };
+const allTargetsReached = (raid) => { const c = counts(raid); return enabledActions(raid).every((a) => c[a] >= raid.targets[a]); };
+
 const runtime = new Map();        // raidId -> { dirty, lastEdit }
 const startingRaid = new Set();   // chatIds with a raid being posted right now
 const rt = (id) => { if (!runtime.has(id)) runtime.set(id, { dirty: false, lastEdit: Date.now() }); return runtime.get(id); };
@@ -306,17 +354,11 @@ async function startRaid(chatId, creator, opts) {
     const parsed = parseTweetLink(opts.link);
     if (!parsed) throw new HttpError(400, 'That is not a valid X (Twitter) post link. Use a link like https://x.com/username/status/123...');
 
-    const durationMin = clamp(Math.round(Number(opts.durationMin) || DEFAULT_DURATION_MIN), MIN_DURATION_MIN, MAX_DURATION_MIN);
-    const targets = {};
-    for (const a of ACTIONS) {
-      const v = opts.targets && opts.targets[a] !== undefined ? Number(opts.targets[a]) : DEFAULT_TARGETS[a];
-      targets[a] = Number.isFinite(v) ? clamp(Math.round(v), 0, 100000) : DEFAULT_TARGETS[a];
-    }
+    const durationMin = cleanDuration(opts.durationMin);
+    const targets = cleanTargets(opts.targets);
     if (!parsed.username) targets.follow = 0;
     if (!ACTIONS.some((a) => targets[a] > 0)) throw new HttpError(400, 'Set at least one target above 0.');
-
-    const templates = (Array.isArray(opts.templates) ? opts.templates : [])
-      .map((t) => String(t).trim().slice(0, 240)).filter(Boolean).slice(0, 10);
+    const templates = cleanTemplates(opts.templates);
 
     const now = Date.now();
     const raid = {
@@ -332,9 +374,11 @@ async function startRaid(chatId, creator, opts) {
       endsAt: now + durationMin * 60000,
       durationMin,
       targets,
-      note: String(opts.note || '').trim().slice(0, 300),
+      note: cleanNote(opts.note),
       templates,
       participants: {},
+      feed: [],
+      blocked: {},
       lastPingAt: 0,
       finalCallSent: false,
       pinned: false
@@ -366,6 +410,7 @@ async function startRaid(chatId, creator, opts) {
         console.warn('Pin failed (give the bot the "Pin messages" admin right):', e.message);
       }
     }
+    notifyRaidStart(raid);
     return raid;
   } finally {
     startingRaid.delete(chatId);
@@ -447,6 +492,29 @@ async function pingRaid(raid) {
   await sendReminder(raid, 'ping');
 }
 
+function pushFeed(raid, name, kind) {
+  raid.feed = raid.feed || [];
+  raid.feed.push({ t: Date.now(), n: name, k: kind });
+  if (raid.feed.length > FEED_KEEP) raid.feed.splice(0, raid.feed.length - FEED_KEEP);
+}
+
+function rememberUser(user, chatId) {
+  const k = String(user.id);
+  const now = Date.now();
+  let u = db.users[k];
+  if (!u) {
+    u = db.users[k] = { id: user.id, name: displayName(user), notify: false, canDm: undefined, raidsJoined: 0, groups: {} };
+    saveDb();
+  }
+  if (u.name !== displayName(user)) { u.name = displayName(user); saveDb(); }
+  if (chatId !== undefined && chatId !== null && (!u.groups[chatId] || now - u.groups[chatId] > 6 * 3600 * 1000)) {
+    u.groups[chatId] = now;
+    saveDb();
+  }
+  return u;
+}
+const meInfo = (u) => ({ raidsJoined: u.raidsJoined || 0, notify: !!u.notify, canDm: u.canDm === true });
+
 function ensureParticipant(raid, user) {
   const k = String(user.id);
   if (!raid.participants[k]) raid.participants[k] = { n: displayName(user), a: {}, t: Date.now() };
@@ -454,24 +522,162 @@ function ensureParticipant(raid, user) {
   return raid.participants[k];
 }
 
-function setAction(raid, user, action, value) {
+function assertCanJoin(raid, user) {
   if (raid.status !== 'active') throw new HttpError(409, 'This raid is over.');
+  if (raid.blocked && raid.blocked[String(user.id)]) throw new HttpError(403, 'An admin removed you from this raid.');
+}
+
+function markCompleted(raid, p, user) {
+  if (p.c) return;
+  p.c = 1;
+  const u = rememberUser(user, raid.chatId);
+  u.raidsJoined = (u.raidsJoined || 0) + 1;
+  pushFeed(raid, p.n, 'done');
+}
+
+function setAction(raid, user, action, value) {
+  assertCanJoin(raid, user);
   if (!enabledActions(raid).includes(action)) throw new HttpError(400, 'Unknown action.');
+  const k = String(user.id);
+  const existed = !!raid.participants[k];
   const p = ensureParticipant(raid, user);
+  const wasDone = isDone(raid, p);
   if (value) p.a[action] = 1; else delete p.a[action];
-  if (!Object.keys(p.a).length) delete raid.participants[String(user.id)];
+  if (!Object.keys(p.a).length) {
+    if (!p.c) delete raid.participants[k];
+  } else {
+    if (!existed) pushFeed(raid, p.n, 'join');
+    if (!wasDone && isDone(raid, p)) markCompleted(raid, p, user);
+  }
+  rememberUser(user, raid.chatId);
   rt(raid.id).dirty = true;
   saveDb();
 }
 
 function markAll(raid, user) {
-  if (raid.status !== 'active') throw new HttpError(409, 'This raid is over.');
+  assertCanJoin(raid, user);
   const p = ensureParticipant(raid, user);
   const wasDone = isDone(raid, p);
   for (const a of enabledActions(raid)) p.a[a] = 1;
+  if (!wasDone) markCompleted(raid, p, user);
+  rememberUser(user, raid.chatId);
   rt(raid.id).dirty = true;
   saveDb();
   return wasDone;
+}
+
+// ---- private-message reminders (opt-in) ----
+const dmQueue = [];
+let dmRunning = false;
+function queueDm(userId, text, extra = {}) {
+  if (dmQueue.length > 2000) return;
+  dmQueue.push({ userId, text, extra });
+  pumpDm();
+}
+async function pumpDm() {
+  if (dmRunning) return;
+  dmRunning = true;
+  try {
+    while (dmQueue.length) {
+      const j = dmQueue.shift();
+      try {
+        await tg('sendMessage', {
+          chat_id: j.userId, text: j.text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...j.extra
+        }, { retries: 1 });
+      } catch (e) {
+        if (e.code === 403 || e.code === 400) {
+          const u = db.users[String(j.userId)];
+          if (u) { u.canDm = false; u.notify = false; saveDb(); }
+        }
+      }
+      await sleep(60);
+    }
+  } finally {
+    dmRunning = false;
+  }
+}
+function subscribersFor(chatId, exceptId) {
+  return Object.values(db.users)
+    .filter((u) => u.notify && u.canDm !== false && u.groups && u.groups[chatId] && u.id !== exceptId)
+    .slice(0, DM_MAX_RECIPIENTS);
+}
+function appButton(param, text = '📱 Open Raid App') {
+  const l = appLink(param);
+  return l ? { reply_markup: { inline_keyboard: [[{ text, url: l }]] } } : {};
+}
+function notifyRaidStart(raid) {
+  const text = `🚨 <b>New raid in ${esc(chatTitle(raid.chatId))}</b>\n🐦 Tweet by ${esc(raid.username || 'X')}\n⏳ ${fmtLeft(raid.endsAt - Date.now())} to join\n\nTap below to raid 👇`;
+  for (const u of subscribersFor(raid.chatId, raid.createdBy && raid.createdBy.id)) queueDm(u.id, text, appButton('r' + raid.id));
+}
+function notifyFinalCall(raid) {
+  const text = `⏰ <b>Last call!</b> The raid in ${esc(chatTitle(raid.chatId))} ends in ${fmtLeft(raid.endsAt - Date.now())}.\nYou haven't finished yet 👇`;
+  for (const u of subscribersFor(raid.chatId)) {
+    const p = raid.participants[String(u.id)];
+    if (p && isDone(raid, p)) continue;
+    queueDm(u.id, text, appButton('r' + raid.id));
+  }
+}
+async function sendScheduleHeadsUp(s) {
+  const left = fmtLeft(s.startAt - Date.now());
+  try {
+    await tg('sendMessage', {
+      chat_id: s.chatId, parse_mode: 'HTML',
+      text: `⏰ <b>Raid starting in ${left}!</b>\n🐦 Tweet by ${esc(s.username || 'X')}\nGet ready 🦊`,
+      ...appButton(chatParam(s.chatId))
+    });
+  } catch (e) { console.warn('heads-up failed:', e.message); }
+  for (const u of subscribersFor(s.chatId, s.createdBy && s.createdBy.id)) {
+    queueDm(u.id, `⏰ A raid in <b>${esc(chatTitle(s.chatId))}</b> starts in ${left}.`, appButton(chatParam(s.chatId)));
+  }
+}
+
+function editRaid(raid, body) {
+  if (raid.status !== 'active') throw new HttpError(409, 'This raid is already over.');
+  if (body.note !== undefined) raid.note = cleanNote(body.note);
+  if (body.templates !== undefined) raid.templates = cleanTemplates(body.templates);
+  if (body.targets) {
+    const t = cleanTargets(body.targets, raid.targets);
+    if (!raid.username) t.follow = 0;
+    if (!ACTIONS.some((a) => t[a] > 0)) throw new HttpError(400, 'Set at least one target above 0.');
+    raid.targets = t;
+  }
+  rt(raid.id).dirty = true;
+  saveDb();
+}
+
+function removeParticipant(raid, key) {
+  if (raid.status !== 'active') throw new HttpError(409, 'This raid is already over.');
+  if (!raid.participants[key]) throw new HttpError(404, 'That raider is not in this raid.');
+  delete raid.participants[key];
+  raid.blocked = raid.blocked || {};
+  raid.blocked[key] = 1;
+  rt(raid.id).dirty = true;
+  saveDb();
+}
+
+function reportText(raid) {
+  const c = counts(raid);
+  const done = doneCount(raid);
+  const joined = joinedCount(raid);
+  const mins = Math.max(1, Math.round(((raid.endedAt || Date.now()) - raid.createdAt) / 60000));
+  let t = `📊 ${BRAND} RAID REPORT\n🐦 ${raid.link}\n⏱ ${fmtLeft(mins * 60000)}${raid.status === 'active' ? ' so far' : ''}\n\n`;
+  for (const a of enabledActions(raid)) t += `${META[a].emoji} ${META[a].plural}: ${c[a]}/${raid.targets[a]}\n`;
+  t += `\n🦊 ${done} completed all actions (${joined} joined)\n`;
+  const names = Object.values(raid.participants).filter((p) => isDone(raid, p)).sort((a, b) => a.t - b.t).map((p) => p.n);
+  if (names.length) t += `\nThank you raiders:\n${names.slice(0, 60).join(', ')}${names.length > 60 ? ` +${names.length - 60} more` : ''}\n`;
+  return t + '\n🌕 TO THE MOON!';
+}
+
+async function postReport(raid) {
+  try {
+    await tg('sendMessage', {
+      chat_id: raid.chatId, text: reportText(raid),
+      reply_parameters: { message_id: raid.messageId, allow_sending_without_reply: true },
+      link_preview_options: { is_disabled: true }
+    });
+  } catch (e) {
+    throw new HttpError(502, "The bot couldn't post in the group.");
+  }
 }
 
 // Background loop: expire raids, final call, throttled message refresh.
@@ -489,6 +695,16 @@ async function tick() {
           raid.finalCallSent = true;
           saveDb();
           await sendReminder(raid, 'final');
+          notifyFinalCall(raid);
+        }
+        const st = settingsOf(db.chats[String(raid.chatId)]);
+        if (st.autoRemindMin > 0) {
+          const since = Math.max(raid.lastPingAt || 0, raid.createdAt);
+          if (now - since >= st.autoRemindMin * 60000 && raid.endsAt - now > FINAL_CALL_MS + 60000 && !allTargetsReached(raid)) {
+            raid.lastPingAt = now;
+            saveDb();
+            await sendReminder(raid, 'ping');
+          }
         }
         const r = rt(raid.id);
         if ((r.dirty && now - r.lastEdit >= EDIT_MIN_GAP_MS) || now - r.lastEdit >= EDIT_REFRESH_MS) await editRaidMessage(raid);
@@ -496,8 +712,41 @@ async function tick() {
         console.error('tick error:', e.message);
       }
     }
+    await tickScheduled(now);
   } finally {
     ticking = false;
+  }
+}
+
+async function tickScheduled(now) {
+  for (const s of Object.values(db.scheduled)) {
+    try {
+      if (s.status !== 'pending') {
+        if (now - (s.doneAt || s.createdAt) > 3 * 24 * 3600 * 1000) { delete db.scheduled[s.id]; saveDb(); }
+        continue;
+      }
+      if (!s.headsUp && s.startAt - now <= SCHEDULE_HEADSUP_MS && s.startAt - s.createdAt > SCHEDULE_HEADSUP_MS + 60000) {
+        s.headsUp = true;
+        saveDb();
+        await sendScheduleHeadsUp(s);
+      }
+      if (now < s.startAt) continue;
+      try {
+        await startRaid(s.chatId, s.createdBy, { ...s.opts, link: s.link });
+        s.status = 'started';
+        s.doneAt = now;
+        saveDb();
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 409 && now - s.startAt < SCHEDULE_GRACE_MS) continue; // another raid still running: wait
+        s.status = 'failed';
+        s.doneAt = now;
+        s.error = e.message;
+        saveDb();
+        await tg('sendMessage', { chat_id: s.chatId, text: `⚠️ The scheduled raid could not start: ${e.message}` }).catch(() => {});
+      }
+    } catch (e) {
+      console.error('scheduled error:', e.message);
+    }
   }
 }
 
@@ -537,7 +786,7 @@ function touchChat(chat) {
   const k = String(chat.id);
   let c = db.chats[k];
   if (!c) {
-    c = db.chats[k] = { id: chat.id, title: chat.title || String(chat.id), type: chat.type, seen: Date.now(), totalRaids: 0, totalRaiders: 0 };
+    c = db.chats[k] = { id: chat.id, title: chat.title || String(chat.id), type: chat.type, username: chat.username || null, seen: Date.now(), totalRaids: 0, totalRaiders: 0 };
     saveDb();
   } else if (c.title !== chat.title || c.removed || c.type !== chat.type) {
     c.title = chat.title || c.title;
@@ -545,6 +794,7 @@ function touchChat(chat) {
     c.removed = false;
     saveDb();
   }
+  if ((c.username || null) !== (chat.username || null)) { c.username = chat.username || null; saveDb(); }
   c.seen = Date.now();
   return c;
 }
@@ -577,7 +827,7 @@ const HELP_ADMIN =
   '/endraid - close the raid\n' +
   '/extend [minutes] - add time (default 30)\n' +
   '/ping - remind the group (every 5 min)\n' +
-  '/app - open the Raid App\n' +
+  '/app - open the Raid App (schedule raids, presets, settings)\n' +
   '/stats - raid stats';
 
 async function onMessage(msg) {
@@ -591,6 +841,10 @@ async function onMessage(msg) {
     return;
   }
   if (isGroupChat(chat)) touchChat(chat);
+  if (msg.from && !msg.from.is_bot) {
+    const u = rememberUser(msg.from, isGroupChat(chat) ? chat.id : undefined);
+    if (chat.type === 'private' && u.canDm !== true) { u.canDm = true; saveDb(); }
+  }
 
   const c = parseCommand(msg);
   if (!c) return;
@@ -628,7 +882,10 @@ async function onMessage(msg) {
       const parsed = parseRaidArgs(c.args);
       if (!parsed) return send(chat.id, 'Usage: /raid https://x.com/username/status/123... [2h]\nOptional last word sets the duration, e.g. 90m or 3h.');
       try {
-        await startRaid(chat.id, { id: msg.from ? msg.from.id : 0, name: msg.from ? displayName(msg.from) : 'Admin' }, parsed);
+        const st = settingsOf(db.chats[String(chat.id)]);
+        await startRaid(chat.id, { id: msg.from ? msg.from.id : 0, name: msg.from ? displayName(msg.from) : 'Admin' }, {
+          link: parsed.link, durationMin: parsed.durationMin || st.durationMin, targets: st.targets, pin: st.pin
+        });
         try { await tg('deleteMessage', { chat_id: chat.id, message_id: msg.message_id }); } catch (e) {}
       } catch (e) {
         if (e instanceof HttpError) return send(chat.id, '⚠️ ' + e.message);
@@ -685,11 +942,16 @@ async function onCallback(q) {
   if (!raid || raid.status !== 'active' || (q.message && q.message.chat.id !== raid.chatId)) {
     return tg('answerCallbackQuery', { callback_query_id: q.id, text: 'This raid is over. Wait for the next one.', show_alert: true });
   }
-  const already = markAll(raid, q.from);
-  return tg('answerCallbackQuery', {
-    callback_query_id: q.id,
-    text: already ? 'You already checked in. Thanks! 🦊' : 'Thanks for raiding! 🦊🚀'
-  });
+  try {
+    const already = markAll(raid, q.from);
+    return tg('answerCallbackQuery', {
+      callback_query_id: q.id,
+      text: already ? 'You already checked in. Thanks! 🦊' : 'Thanks for raiding! 🦊🚀'
+    });
+  } catch (e) {
+    if (e instanceof HttpError) return tg('answerCallbackQuery', { callback_query_id: q.id, text: e.message, show_alert: true });
+    throw e;
+  }
 }
 
 function onMyChatMember(u) {
@@ -784,41 +1046,79 @@ function raidSummary(raid) {
   };
 }
 
+const joinInfo = (chatId) => {
+  const c = db.chats[String(chatId)];
+  return { joinUrl: c && c.username ? `https://t.me/${c.username}` : null };
+};
+
 function raidView(raid, user, role) {
   const p = raid.participants[String(user.id)];
   const chat = db.chats[String(raid.chatId)];
-  const raiders = Object.values(raid.participants)
-    .filter((x) => Object.keys(x.a).length)
-    .sort((a, b) => b.t - a.t).slice(0, 60).map((x) => x.n);
-  return {
+  const list = Object.entries(raid.participants)
+    .filter(([, x]) => Object.keys(x.a).length)
+    .sort((a, b) => b[1].t - a[1].t).slice(0, 60);
+  const view = {
     id: raid.id, chatId: raid.chatId, chatTitle: chat ? chat.title : '', status: raid.status, endReason: raid.endReason || null,
     link: raid.link, username: raid.username, createdAt: raid.createdAt, endsAt: raid.endsAt, endedAt: raid.endedAt || null,
     now: Date.now(), targets: raid.targets, enabled: enabledActions(raid), counts: counts(raid),
     joined: joinedCount(raid), done: doneCount(raid), note: raid.note, templates: raid.templates, urls: intentUrls(raid),
     me: { actions: p ? { ...p.a } : {}, done: p ? isDone(raid, p) : false },
-    role, raiders, lastPingAt: raid.lastPingAt || 0
+    role, raiders: list.map(([, x]) => x.n), feed: (raid.feed || []).slice(-12).reverse(),
+    appLink: appLink('r' + raid.id), lastPingAt: raid.lastPingAt || 0
   };
+  if (role === 'admin') {
+    view.raidersAdmin = list.map(([k, x]) => ({ k, n: x.n }));
+    view.report = reportText(raid);
+  }
+  return view;
 }
 
 async function accessRaid(id, user, { admin = false } = {}) {
   const raid = db.raids[id];
   if (!raid) throw new HttpError(404, 'Raid not found. It may have been removed.');
   const role = await getRole(raid.chatId, user.id, { fresh: admin });
-  if (!role) throw new HttpError(403, 'Join the group to see this raid.');
+  if (!role) throw new HttpError(403, 'Join the group to see this raid.', joinInfo(raid.chatId));
   if (admin && role !== 'admin') throw new HttpError(403, 'Admins only.');
+  rememberUser(user, raid.chatId);
   return { raid, role };
 }
 
+async function requireChatAdmin(chatId, user) {
+  const chat = db.chats[String(chatId)];
+  if (!chat || chat.removed) throw new HttpError(404, 'Group not found. Send /app in the group once.');
+  if ((await getRole(chatId, user.id, { fresh: true })) !== 'admin') throw new HttpError(403, 'Only group admins can do that.');
+  return chat;
+}
+
+const schedView = (s) => ({
+  id: s.id, link: s.link, username: s.username, startAt: s.startAt, durationMin: s.opts.durationMin, by: s.createdBy && s.createdBy.name
+});
+
 route('GET', /^\/api\/hub$/, async ({ user }) => {
+  const me = rememberUser(user);
   const chats = Object.values(db.chats).filter((c) => !c.removed && isGroupChat(c)).sort((a, b) => b.seen - a.seen).slice(0, 40);
   const roles = await mapLimit(chats, 8, (c) => getRole(c.id, user.id));
   const groups = [];
   chats.forEach((c, i) => {
     if (!roles[i]) return;
+    rememberUser(user, c.id);
     const a = activeRaidFor(c.id);
-    groups.push({ id: c.id, title: c.title, role: roles[i], totalRaids: c.totalRaids || 0, active: a ? raidSummary(a) : null });
+    const upcoming = Object.values(db.scheduled).filter((x) => x.chatId === c.id && x.status === 'pending').length;
+    groups.push({ id: c.id, title: c.title, role: roles[i], totalRaids: c.totalRaids || 0, upcoming, active: a ? raidSummary(a) : null });
   });
-  return { user: { id: user.id, name: displayName(user) }, groups, botUsername: BOT_USERNAME, now: Date.now() };
+  return { user: { id: user.id, name: displayName(user) }, me: meInfo(me), groups, botUsername: BOT_USERNAME, now: Date.now() };
+});
+
+route('POST', /^\/api\/me\/notify$/, async ({ user, body }) => {
+  const u = rememberUser(user);
+  const on = !!body.on;
+  if (on) {
+    if (body.writeAccess) u.canDm = true;
+    if (u.canDm !== true) throw new HttpError(409, 'Open the bot chat and press Start first, then try again.');
+  }
+  u.notify = on;
+  saveDb();
+  return meInfo(u);
 });
 
 route('GET', /^\/api\/chat\/(-?\d+)$/, async ({ user }, chatId) => {
@@ -826,27 +1126,103 @@ route('GET', /^\/api\/chat\/(-?\d+)$/, async ({ user }, chatId) => {
   const chat = db.chats[String(chatId)];
   if (!chat || chat.removed) throw new HttpError(404, 'Group not found. Send /app in the group once.');
   const role = await getRole(chatId, user.id);
-  if (!role) throw new HttpError(403, 'Join the group to see its raids.');
+  if (!role) throw new HttpError(403, 'Join the group to see its raids.', joinInfo(chatId));
+  rememberUser(user, chatId);
   const active = activeRaidFor(chatId);
   const history = Object.values(db.raids)
     .filter((r) => r.chatId === chatId && r.status === 'ended').sort((a, b) => b.endedAt - a.endedAt).slice(0, 20)
     .map((r) => ({ id: r.id, username: r.username, link: r.link, endedAt: r.endedAt, done: doneCount(r), joined: joinedCount(r), counts: counts(r) }));
-  return {
-    id: chatId, title: chat.title, role, active: active ? raidSummary(active) : null, history,
+  const scheduled = Object.values(db.scheduled).filter((x) => x.chatId === chatId && x.status === 'pending')
+    .sort((a, b) => a.startAt - b.startAt).map(schedView);
+  const out = {
+    id: chatId, title: chat.title, role, active: active ? raidSummary(active) : null, history, scheduled,
     stats: { totalRaids: chat.totalRaids || 0, totalRaiders: chat.totalRaiders || 0 }
   };
+  if (role === 'admin') { out.settings = settingsOf(chat); out.presets = chat.presets || []; }
+  return out;
 });
 
 route('POST', /^\/api\/chat\/(-?\d+)\/raid$/, async ({ user, body }, chatId) => {
   chatId = Number(chatId);
-  const chat = db.chats[String(chatId)];
-  if (!chat || chat.removed) throw new HttpError(404, 'Group not found. Send /app in the group once.');
-  if ((await getRole(chatId, user.id, { fresh: true })) !== 'admin') throw new HttpError(403, 'Only group admins can start raids.');
-  const templates = Array.isArray(body.templates) ? body.templates : String(body.templates || '').split('\n');
-  const raid = await startRaid(chatId, { id: user.id, name: displayName(user) }, {
-    link: body.link, durationMin: body.durationMin, targets: body.targets || {}, note: body.note, templates, pin: body.pin !== false
-  });
+  const chat = await requireChatAdmin(chatId, user);
+  const form = sanitizeForm(body, settingsOf(chat));
+  const raid = await startRaid(chatId, { id: user.id, name: displayName(user) }, { link: body.link, ...form });
   return raidView(raid, user, 'admin');
+});
+
+route('POST', /^\/api\/chat\/(-?\d+)\/schedule$/, async ({ user, body }, chatId) => {
+  chatId = Number(chatId);
+  const chat = await requireChatAdmin(chatId, user);
+  const parsed = parseTweetLink(body.link);
+  if (!parsed) throw new HttpError(400, 'That is not a valid X (Twitter) post link.');
+  const now = Date.now();
+  const startAt = body.startInMin !== undefined ? now + Number(body.startInMin) * 60000 : Number(body.startAt);
+  if (!Number.isFinite(startAt) || startAt < now + SCHEDULE_MIN_LEAD_MS || startAt > now + SCHEDULE_MAX_AHEAD_MS) {
+    throw new HttpError(400, 'Pick a start time between 1 minute and 14 days from now.');
+  }
+  const pending = Object.values(db.scheduled).filter((x) => x.chatId === chatId && x.status === 'pending');
+  if (pending.length >= MAX_SCHEDULED_PER_CHAT) throw new HttpError(400, `You can schedule up to ${MAX_SCHEDULED_PER_CHAT} raids at a time.`);
+  const form = sanitizeForm(body, settingsOf(chat));
+  if (!parsed.username) form.targets.follow = 0;
+  if (!ACTIONS.some((a) => form.targets[a] > 0)) throw new HttpError(400, 'Set at least one target above 0.');
+  let id;
+  do { id = crypto.randomBytes(4).toString('hex'); } while (db.scheduled[id]);
+  const s = db.scheduled[id] = {
+    id, chatId, createdBy: { id: user.id, name: displayName(user) }, createdAt: now, startAt,
+    link: parsed.link, username: parsed.username, opts: form, status: 'pending', headsUp: false
+  };
+  saveDb();
+  return { scheduled: schedView(s) };
+});
+
+route('POST', /^\/api\/schedule\/([a-f0-9]{8})\/cancel$/, async ({ user }, id) => {
+  const s = db.scheduled[id];
+  if (!s || s.status !== 'pending') throw new HttpError(404, 'That scheduled raid no longer exists.');
+  await requireChatAdmin(s.chatId, user);
+  s.status = 'cancelled';
+  s.doneAt = Date.now();
+  saveDb();
+  return { ok: true };
+});
+
+route('POST', /^\/api\/chat\/(-?\d+)\/settings$/, async ({ user, body }, chatId) => {
+  chatId = Number(chatId);
+  const chat = await requireChatAdmin(chatId, user);
+  const cur = settingsOf(chat);
+  const remind = Number(body.autoRemindMin) || 0;
+  chat.settings = {
+    durationMin: cleanDuration(body.durationMin, cur.durationMin),
+    pin: body.pin !== false,
+    autoRemindMin: remind > 0 ? clamp(Math.round(remind), 10, 240) : 0,
+    targets: cleanTargets(body.targets || {}, cur.targets)
+  };
+  saveDb();
+  return { settings: settingsOf(chat) };
+});
+
+route('POST', /^\/api\/chat\/(-?\d+)\/presets$/, async ({ user, body }, chatId) => {
+  chatId = Number(chatId);
+  const chat = await requireChatAdmin(chatId, user);
+  const name = String(body.name || '').trim().slice(0, 30);
+  if (!name) throw new HttpError(400, 'Give the preset a name.');
+  const form = sanitizeForm(body, settingsOf(chat));
+  chat.presets = chat.presets || [];
+  const existing = chat.presets.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  if (existing) Object.assign(existing, form, { name });
+  else {
+    if (chat.presets.length >= 10) throw new HttpError(400, 'You can keep up to 10 presets. Delete one first.');
+    chat.presets.push({ id: crypto.randomBytes(3).toString('hex'), name, ...form });
+  }
+  saveDb();
+  return { presets: chat.presets };
+});
+
+route('POST', /^\/api\/chat\/(-?\d+)\/presets\/([a-f0-9]{6})\/delete$/, async ({ user }, chatId, pid) => {
+  chatId = Number(chatId);
+  const chat = await requireChatAdmin(chatId, user);
+  chat.presets = (chat.presets || []).filter((x) => x.id !== pid);
+  saveDb();
+  return { presets: chat.presets };
 });
 
 route('GET', /^\/api\/raid\/([a-f0-9]{8})$/, async ({ user }, id) => {
@@ -854,14 +1230,17 @@ route('GET', /^\/api\/raid\/([a-f0-9]{8})$/, async ({ user }, id) => {
   return raidView(raid, user, role);
 });
 
-route('POST', /^\/api\/raid\/([a-f0-9]{8})\/(action|done|end|extend|ping)$/, async ({ user, body }, id, what) => {
-  const adminOnly = what === 'end' || what === 'extend' || what === 'ping';
-  const { raid, role } = await accessRaid(id, user, { admin: adminOnly });
+const ADMIN_RAID_ACTIONS = ['end', 'extend', 'ping', 'edit', 'remove', 'report'];
+route('POST', /^\/api\/raid\/([a-f0-9]{8})\/(action|done|end|extend|ping|edit|remove|report)$/, async ({ user, body }, id, what) => {
+  const { raid, role } = await accessRaid(id, user, { admin: ADMIN_RAID_ACTIONS.includes(what) });
   if (what === 'action') setAction(raid, user, String(body.action), !!body.value);
   else if (what === 'done') markAll(raid, user);
   else if (what === 'extend') { extendRaid(raid, body.minutes); await editRaidMessage(raid); }
   else if (what === 'ping') await pingRaid(raid);
   else if (what === 'end') await endRaid(raid, 'manual');
+  else if (what === 'edit') { editRaid(raid, body); await editRaidMessage(raid); }
+  else if (what === 'remove') { removeParticipant(raid, String(body.key)); await editRaidMessage(raid); }
+  else if (what === 'report') await postReport(raid);
   return raidView(raid, user, role);
 });
 
@@ -938,7 +1317,7 @@ const server = http.createServer(async (req, res) => {
     res.end('Not found');
   } catch (e) {
     if (res.headersSent) return;
-    if (e instanceof HttpError) return sendJson(res, e.status, { error: e.message });
+    if (e instanceof HttpError) return sendJson(res, e.status, { error: e.message, ...(e.extra || {}) });
     console.error('request error:', e && e.message);
     sendJson(res, 500, { error: 'Something went wrong. Try again.' });
   }
