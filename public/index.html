@@ -37,6 +37,7 @@ h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--hint
 .title{font-weight:650}
 .muted{color:var(--hint)}
 .small{font-size:12.5px}
+.center{text-align:center}
 .pill{display:inline-block;font-size:11.5px;font-weight:650;padding:2px 8px;border-radius:99px;background:rgba(247,103,7,.14);color:var(--accent);white-space:nowrap}
 .pill.live{background:rgba(224,49,49,.14);color:var(--danger)}
 .pill.ok{background:rgba(47,158,68,.15);color:var(--ok)}
@@ -53,6 +54,7 @@ button{font-family:inherit}
 .btn:active{filter:brightness(.92)}
 .btns{display:flex;gap:8px;flex-wrap:wrap}
 .btns .btn{flex:1}
+.btns .btn.sm{flex:1 1 auto}
 .act{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
 .act:first-child{border-top:0}
 .act .main{flex:1;min-width:0;display:flex;gap:10px;align-items:center;cursor:pointer}
@@ -62,8 +64,12 @@ button{font-family:inherit}
 .countdown{font-variant-numeric:tabular-nums;font-weight:700}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .chip{background:var(--card);border-radius:99px;padding:4px 10px;font-size:12.5px}
+.chip .x{margin-left:6px;color:var(--danger);cursor:pointer;padding:0 2px}
 .tpl{background:var(--bg);border-radius:10px;padding:10px;margin-top:8px}
 .tpl p{margin:0 0 8px;white-space:pre-wrap;word-break:break-word}
+.feed{font-size:13.5px}
+.feed div{padding:6px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
+.feed div:first-child{border-top:0}
 label{display:block;font-size:12.5px;font-weight:600;color:var(--hint);margin:14px 2px 6px}
 input,select,textarea{width:100%;font:inherit;color:var(--text);background:var(--card);border:1.5px solid transparent;border-radius:12px;padding:11px 12px;outline:none}
 input:focus,select:focus,textarea:focus{border-color:var(--accent)}
@@ -71,13 +77,24 @@ textarea{min-height:84px;resize:vertical}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .toggle{display:flex;align-items:center;gap:10px;margin-top:14px}
 .toggle input{width:22px;height:22px;accent-color:var(--accent)}
+.sw{appearance:none;flex:none;width:48px;height:28px;border-radius:99px;border:0;background:rgba(127,127,127,.35);position:relative;cursor:pointer;transition:background .2s}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .2s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.sw.on{background:var(--ok)}
+.sw.on::after{transform:translateX(20px)}
 .empty{text-align:center;color:var(--hint);padding:28px 10px}
 .empty b{display:block;font-size:34px;margin-bottom:6px}
 .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translate(-50%,20px);background:#222;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;pointer-events:none;transition:.25s;max-width:90vw;text-align:center;z-index:9}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .skel{height:78px;border-radius:var(--radius);background:linear-gradient(90deg,var(--card),rgba(127,127,127,.12),var(--card));background-size:200% 100%;animation:sh 1.2s infinite;margin:10px 0}
 @keyframes sh{to{background-position:-200% 0}}
+.big{font-size:72px;line-height:1;margin:18px 0 6px}
+.dots{display:flex;gap:6px;justify-content:center;margin:14px 0}
+.dots i{width:28px;height:6px;border-radius:99px;background:rgba(127,127,127,.25)}
+.dots i.ok{background:var(--ok)}
+.dots i.cur{background:var(--accent)}
+.sugg{background:var(--card);border-radius:var(--radius);padding:14px;margin:14px 0;text-align:left;white-space:pre-wrap;word-break:break-word}
 a{color:var(--link)}
+code{background:var(--card);padding:1px 6px;border-radius:6px}
 </style>
 </head>
 <body>
@@ -91,16 +108,20 @@ const tg = window.Telegram && window.Telegram.WebApp;
 const $app = document.getElementById('app');
 const $toast = document.getElementById('toast');
 const ACT = {
-  like: { e: '❤️', l: 'Like', p: 'Likes' },
-  retweet: { e: '🔁', l: 'Retweet', p: 'Retweets' },
-  reply: { e: '💬', l: 'Comment', p: 'Comments' },
-  follow: { e: '👤', l: 'Follow', p: 'Follows' }
+  like: { e: '❤️', l: 'Like', p: 'Likes', d: 'Open the post and like it.' },
+  retweet: { e: '🔁', l: 'Retweet', p: 'Retweets', d: 'Open the post and retweet it.' },
+  reply: { e: '💬', l: 'Comment', p: 'Comments', d: 'Reply to the post. Be friendly and use your own words!' },
+  follow: { e: '👤', l: 'Follow', p: 'Follows', d: 'Follow the account that posted.' }
 };
-const state = { view: 'loading', hub: null, raid: null, chat: null, back: null, skew: 0, sig: '' };
+const ACTIONS = ['like', 'retweet', 'reply', 'follow'];
+const FORM_VIEWS = new Set(['create', 'edit', 'settings']);
+const EMOJIS = ['🦊', '🚀', '🔥', '🌕', '💎', '⚡', '🙌', '💪'];
+const state = { view: 'loading', hub: null, raid: null, chat: null, cform: null, back: null, skew: 0, sig: '', guide: null, raidBack: null, error: '', errorData: null };
 let mainHandler = null;
 let pollTimer = null;
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (id) => document.getElementById(id);
 const pct = (n, t) => (t > 0 ? Math.min(100, Math.round((n / t) * 100)) : 0);
 function fmtLeft(ms) {
   if (ms <= 0) return 'ended';
@@ -108,17 +129,18 @@ function fmtLeft(ms) {
   return h ? `${h}h ${String(m).padStart(2, '0')}m ${String(x).padStart(2, '0')}s` : `${m}m ${String(x).padStart(2, '0')}s`;
 }
 function ago(ts) {
-  const m = Math.round((Date.now() - ts) / 60000);
+  const m = Math.round((Date.now() + state.skew - ts) / 60000);
   if (m < 1) return 'just now';
   if (m < 60) return m + 'm ago';
   const h = Math.round(m / 60);
   return h < 48 ? h + 'h ago' : Math.round(h / 24) + 'd ago';
 }
+const when = (ts) => new Date(ts).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 function toast(msg) {
   $toast.textContent = msg;
   $toast.classList.add('show');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => $toast.classList.remove('show'), 2600);
+  toast.t = setTimeout(() => $toast.classList.remove('show'), 2800);
 }
 const haptic = (kind) => { try { tg.HapticFeedback.notificationOccurred(kind); } catch (e) {} };
 function openExternal(url) { try { tg.openLink(url); } catch (e) { window.open(url, '_blank'); } }
@@ -131,16 +153,15 @@ async function api(path, method = 'GET', body) {
   });
   let data = {};
   try { data = await res.json(); } catch (e) {}
-  if (!res.ok) throw new Error(data.error || 'Request failed (' + res.status + ')');
+  if (!res.ok) { const err = new Error(data.error || 'Request failed (' + res.status + ')'); err.data = data; throw err; }
   return data;
 }
+function fail(e) { state.view = 'error'; state.error = e.message; state.errorData = e.data || null; setBack(showHub); setMain(null); stopPoll(); render(true); }
 
-// ---------- chrome (back button, main button) ----------
+// ---------- chrome ----------
 function setBack(fn) {
   state.back = fn;
-  try {
-    if (fn) tg.BackButton.show(); else tg.BackButton.hide();
-  } catch (e) {}
+  try { if (fn) tg.BackButton.show(); else tg.BackButton.hide(); } catch (e) {}
 }
 function setMain(text, handler) {
   try {
@@ -163,55 +184,45 @@ async function showHub() {
     state.skew = state.hub.now - Date.now();
     render();
     startPoll(async () => { if (state.view !== 'hub') return; state.hub = await api('/api/hub'); render(); });
-  } catch (e) { state.view = 'error'; state.error = e.message; render(); }
+  } catch (e) { fail(e); }
 }
 
 async function openChat(chatId, back) {
   state.view = 'chat'; state.chat = null; setBack(back || showHub); setMain(null); stopPoll();
   render();
+  const load = async () => { state.chat = await api('/api/chat/' + chatId); };
   try {
-    state.chat = await api('/api/chat/' + chatId);
-    render();
-    startPoll(async () => { if (state.view !== 'chat') return; state.chat = await api('/api/chat/' + chatId); render(); });
-  } catch (e) { toast(e.message); state.view = 'error'; state.error = e.message; render(); }
+    await load(); render();
+    startPoll(async () => { if (state.view !== 'chat') return; await load(); render(); });
+  } catch (e) { fail(e); }
 }
 
 async function openRaid(id, back) {
-  state.view = 'raid'; state.raid = null; state.sig = ''; setBack(back || showHub); setMain(null); stopPoll();
+  state.view = 'raid'; state.raid = null; state.sig = ''; state.raidBack = back || showHub;
+  setBack(state.raidBack); setMain(null); stopPoll();
   render();
-  try {
-    await loadRaid(id);
-    startPoll(() => loadRaid(id));
-  } catch (e) { state.view = 'error'; state.error = e.message; render(); }
+  try { await loadRaid(id); startPoll(() => loadRaid(id)); } catch (e) { fail(e); }
 }
-
 async function loadRaid(id) {
   const r = await api('/api/raid/' + id);
   state.skew = r.now - Date.now();
   const sig = JSON.stringify({ ...r, now: 0 });
   state.raid = r;
-  if (sig !== state.sig) { state.sig = sig; if (state.view === 'raid') render(); }
+  if (sig !== state.sig) { state.sig = sig; if (state.view === 'raid' || state.view === 'guide') render(); }
 }
-
-async function openCreate(chatId, back) {
-  state.view = 'create'; stopPoll(); setBack(back || showHub);
-  if (!state.hub) { try { state.hub = await api('/api/hub'); } catch (e) { toast(e.message); return; } }
-  state.createChat = chatId;
-  render();
-  setMain('🚀 Launch raid', submitRaid);
+function backToRaid() {
+  state.view = 'raid'; setBack(state.raidBack); render();
+  startPoll(() => loadRaid(state.raid.id));
 }
+const syncRaid = (r) => { state.raid = r; state.skew = r.now - Date.now(); state.sig = JSON.stringify({ ...r, now: 0 }); };
 
-// ---------- actions ----------
+// ---------- raid actions ----------
 async function setAction(a, value) {
   const r = state.raid;
-  r.me.actions[a] = value ? 1 : 0;
-  if (!value) delete r.me.actions[a];
+  if (value) r.me.actions[a] = 1; else delete r.me.actions[a];
   render();
-  try {
-    state.raid = await api(`/api/raid/${r.id}/action`, 'POST', { action: a, value });
-    state.sig = JSON.stringify({ ...state.raid, now: 0 });
-    render();
-  } catch (e) { toast(e.message); loadRaid(r.id).catch(() => {}); }
+  try { syncRaid(await api(`/api/raid/${r.id}/action`, 'POST', { action: a, value })); render(); }
+  catch (e) { toast(e.message); loadRaid(r.id).catch(() => {}); }
 }
 async function doAction(a, open) {
   const r = state.raid;
@@ -221,23 +232,13 @@ async function doAction(a, open) {
   if (open) haptic('success');
 }
 async function markDone() {
-  const r = state.raid;
-  try {
-    state.raid = await api(`/api/raid/${r.id}/done`, 'POST', {});
-    state.sig = JSON.stringify({ ...state.raid, now: 0 });
-    haptic('success'); toast('Thanks for raiding! 🦊🚀'); render();
-  } catch (e) { toast(e.message); }
+  try { syncRaid(await api(`/api/raid/${state.raid.id}/done`, 'POST', {})); haptic('success'); toast('Thanks for raiding! 🦊🚀'); render(); }
+  catch (e) { toast(e.message); }
 }
-function confirmBox(msg, ok) {
-  try { tg.showConfirm(msg, (y) => y && ok()); } catch (e) { if (confirm(msg)) ok(); }
-}
+function confirmBox(msg, ok) { try { tg.showConfirm(msg, (y) => y && ok()); } catch (e) { if (confirm(msg)) ok(); } }
 async function adminCall(what, body, okMsg) {
-  const r = state.raid;
-  try {
-    state.raid = await api(`/api/raid/${r.id}/${what}`, 'POST', body || {});
-    state.sig = JSON.stringify({ ...state.raid, now: 0 });
-    toast(okMsg); render();
-  } catch (e) { toast(e.message); }
+  try { syncRaid(await api(`/api/raid/${state.raid.id}/${what}`, 'POST', body || {})); toast(okMsg); render(); }
+  catch (e) { toast(e.message); }
 }
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); toast('Copied ✅'); return; } catch (e) {}
@@ -247,40 +248,205 @@ async function copyText(t) {
   try { document.execCommand('copy'); toast('Copied ✅'); } catch (e) { toast('Long-press to copy'); }
   ta.remove();
 }
-async function submitRaid() {
-  const v = (id) => document.getElementById(id);
-  const chatId = Number(v('f-chat').value);
-  const body = {
-    link: v('f-link').value.trim(),
-    durationMin: Number(v('f-dur').value),
-    targets: { like: Number(v('t-like').value), retweet: Number(v('t-retweet').value), reply: Number(v('t-reply').value), follow: Number(v('t-follow').value) },
-    note: v('f-note').value,
-    templates: v('f-tpl').value,
-    pin: v('f-pin').checked
-  };
-  if (!body.link) return toast('Paste the X post link first');
+function randTpl() {
+  const t = state.raid.templates;
+  if (!t.length) return null;
+  const base = t[Math.floor(Math.random() * t.length)];
+  return base.length < 230 ? base + ' ' + EMOJIS[Math.floor(Math.random() * EMOJIS.length)] : base;
+}
+function shareRaid() {
+  const r = state.raid;
+  if (!r.appLink) return toast('Sharing is not ready yet');
+  const url = 'https://t.me/share/url?url=' + encodeURIComponent(r.appLink) + '&text=' + encodeURIComponent('🦊 Join the raid and help us go to the moon! 🌕');
+  try { tg.openTelegramLink(url); } catch (e) { openExternal(url); }
+}
+function replyWith(t) { openExternal(state.raid.urls.reply + '&text=' + encodeURIComponent(t)); setAction('reply', true); }
+
+// ---------- reminders ----------
+async function toggleNotify() {
+  const me = state.hub.me;
+  const on = !me.notify;
+  let granted = false;
+  if (on) {
+    if (me.canDm) granted = true;
+    else if (tg && tg.requestWriteAccess) granted = await new Promise((res) => { try { tg.requestWriteAccess((ok) => res(!!ok)); } catch (e) { res(false); } });
+    if (!granted && !me.canDm) { toast('Allow the bot to message you, or open the bot chat and press Start.'); return; }
+  }
+  try { state.hub.me = await api('/api/me/notify', 'POST', { on, writeAccess: granted }); toast(on ? 'Reminders on 🔔' : 'Reminders off'); render(); }
+  catch (e) { toast(e.message); }
+}
+
+// ---------- guided mode ----------
+function openGuide() {
+  state.guide = { i: 0, tpl: randTpl() };
+  state.view = 'guide'; setMain(null);
+  setBack(backToRaid);
+  render();
+}
+async function guideOpen() {
+  const r = state.raid, g = state.guide, a = r.enabled[g.i];
+  const url = a === 'reply' && g.tpl ? r.urls.reply + '&text=' + encodeURIComponent(g.tpl) : r.urls[a];
+  g.i++; g.tpl = randTpl();
+  render();
+  openExternal(url);
+  haptic('success');
+  await setAction(a, true);
+}
+
+// ---------- forms ----------
+const DURS = [30, 60, 120, 240, 720, 1440];
+const durLabel = (m) => (m % 60 === 0 && m >= 60 ? `${m / 60} hour${m === 60 ? '' : 's'}` : `${m} minutes`);
+function durSelect(id, sel) {
+  const list = [...new Set([...DURS, sel])].sort((a, b) => a - b);
+  return `<select id="${id}">${list.map((m) => `<option value="${m}" ${m === sel ? 'selected' : ''}>${durLabel(m)}</option>`).join('')}</select>`;
+}
+function targetsHtml(t) {
+  return '<div class="grid2">' + ACTIONS.map((a) => `<div><div class="small muted">${ACT[a].e} ${ACT[a].p}</div><input id="t-${a}" type="number" inputmode="numeric" min="0" value="${t[a]}"></div>`).join('') + '</div>';
+}
+function readForm() {
+  const out = { targets: {} };
+  ACTIONS.forEach((a) => { if ($('t-' + a)) out.targets[a] = Number($('t-' + a).value); });
+  if ($('f-dur')) out.durationMin = Number($('f-dur').value);
+  if ($('f-note')) out.note = $('f-note').value;
+  if ($('f-tpl')) out.templates = $('f-tpl').value;
+  if ($('f-pin')) out.pin = $('f-pin').checked;
+  return out;
+}
+function fillForm(f) {
+  ACTIONS.forEach((a) => { if ($('t-' + a) && f.targets) $('t-' + a).value = f.targets[a]; });
+  if ($('f-dur') && f.durationMin) {
+    if (![...$('f-dur').options].some((o) => Number(o.value) === f.durationMin)) {
+      const o = document.createElement('option'); o.value = f.durationMin; o.textContent = durLabel(f.durationMin); $('f-dur').appendChild(o);
+    }
+    $('f-dur').value = f.durationMin;
+  }
+  if ($('f-note') && f.note !== undefined) $('f-note').value = f.note;
+  if ($('f-tpl') && f.templates !== undefined) $('f-tpl').value = Array.isArray(f.templates) ? f.templates.join('\n') : f.templates;
+  if ($('f-pin') && f.pin !== undefined) $('f-pin').checked = !!f.pin;
+}
+function presetOptions(presets) {
+  return '<option value="">— none —</option>' + (presets || []).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+}
+
+async function loadChatForm(chatId) { state.cform = await api('/api/chat/' + chatId); }
+
+async function openCreate(chatId, back) {
+  state.view = 'create'; state.cform = null; stopPoll(); setBack(back || showHub); setMain(null);
+  render(true);
+  try {
+    if (!state.hub) state.hub = await api('/api/hub');
+    state.createChat = chatId;
+    await loadChatForm(chatId);
+    render(true);
+    fillForm({ ...state.cform.settings, note: '', templates: '' });
+    setMain('🚀 Launch raid', submitCreate);
+  } catch (e) { fail(e); }
+}
+async function onCreateChatChange() {
+  const id = Number($('f-chat').value);
+  try {
+    await loadChatForm(id);
+    $('f-preset').innerHTML = presetOptions(state.cform.presets);
+    fillForm({ ...state.cform.settings, note: '', templates: '' });
+  } catch (e) { toast(e.message); }
+}
+function onPresetChange() {
+  const p = (state.cform.presets || []).find((x) => x.id === $('f-preset').value);
+  if (p) fillForm(p);
+}
+function onStartChange() {
+  const v = $('f-start').value;
+  $('f-when').style.display = v === 'custom' ? 'block' : 'none';
+  const label = v === '0' ? '🚀 Launch raid' : '📅 Schedule raid';
+  setMain(label, submitCreate);
+  const b = document.querySelector('#app [data-act="submit"]');
+  if (b) b.textContent = label;
+}
+async function submitCreate() {
+  const link = $('f-link').value.trim();
+  if (!link) return toast('Paste the X post link first');
+  const chatId = Number($('f-chat').value);
+  const body = { ...readForm(), link };
+  const start = $('f-start').value;
+  let mins = 0;
+  if (start === 'custom') {
+    const w = $('f-when').value;
+    if (!w) return toast('Pick a start time');
+    mins = (new Date(w).getTime() - Date.now()) / 60000;
+    if (mins < 1) return toast('Pick a time at least a minute from now');
+  } else mins = Number(start);
   try { tg.MainButton.showProgress(); } catch (e) {}
   try {
-    const r = await api(`/api/chat/${chatId}/raid`, 'POST', body);
-    haptic('success');
-    state.hub = null;
-    setMain(null);
-    await openRaid(r.id, showHub);
-    toast('Raid launched! 🚀');
+    if (mins === 0) {
+      const r = await api(`/api/chat/${chatId}/raid`, 'POST', body);
+      haptic('success'); state.hub = null; setMain(null);
+      await openRaid(r.id, showHub); toast('Raid launched! 🚀');
+    } else {
+      await api(`/api/chat/${chatId}/schedule`, 'POST', { ...body, startInMin: mins });
+      haptic('success'); state.hub = null; setMain(null);
+      await openChat(chatId, showHub); toast('Raid scheduled 📅');
+    }
   } catch (e) { toast(e.message); haptic('error'); }
   try { tg.MainButton.hideProgress(); } catch (e) {}
 }
+async function savePreset() {
+  const name = $('f-pname').value.trim();
+  if (!name) return toast('Name the preset first');
+  try {
+    const r = await api(`/api/chat/${Number($('f-chat').value)}/presets`, 'POST', { ...readForm(), name });
+    state.cform.presets = r.presets;
+    $('f-preset').innerHTML = presetOptions(r.presets);
+    $('f-pname').value = '';
+    toast('Preset saved ✅');
+  } catch (e) { toast(e.message); }
+}
+
+function openEdit() {
+  state.view = 'edit'; setBack(backToRaid); setMain(null);
+  render(true);
+  setMain('💾 Save changes', submitEdit);
+}
+async function submitEdit() {
+  try {
+    const f = readForm();
+    syncRaid(await api(`/api/raid/${state.raid.id}/edit`, 'POST', { note: f.note, templates: f.templates, targets: f.targets }));
+    toast('Raid updated ✅'); haptic('success'); setMain(null); backToRaid();
+  } catch (e) { toast(e.message); haptic('error'); }
+}
+
+async function openSettings(chatId, back) {
+  state.view = 'settings'; stopPoll(); setBack(back || (() => openChat(chatId))); setMain(null);
+  render(true);
+  try { await loadChatForm(chatId); render(true); setMain('💾 Save settings', submitSettings); } catch (e) { fail(e); }
+}
+async function submitSettings() {
+  const f = readForm();
+  try {
+    const r = await api(`/api/chat/${state.cform.id}/settings`, 'POST', { durationMin: f.durationMin, targets: f.targets, pin: f.pin, autoRemindMin: Number($('f-remind').value) });
+    state.cform.settings = r.settings;
+    toast('Settings saved ✅'); haptic('success');
+  } catch (e) { toast(e.message); haptic('error'); }
+}
+async function deletePreset(pid) {
+  try {
+    const r = await api(`/api/chat/${state.cform.id}/presets/${pid}/delete`, 'POST', {});
+    state.cform.presets = r.presets;
+    $('presets-list').innerHTML = presetList(r.presets);
+  } catch (e) { toast(e.message); }
+}
+const presetList = (ps) => (ps && ps.length
+  ? ps.map((p) => `<div class="row between" style="padding:8px 0"><div class="grow"><div class="title ell">${esc(p.name)}</div><div class="small muted">${durLabel(p.durationMin)} · ❤️${p.targets.like} 🔁${p.targets.retweet} 💬${p.targets.reply} 👤${p.targets.follow}</div></div><button class="btn sm ghost" data-act="del-preset" data-id="${esc(p.id)}">Delete</button></div>`).join('')
+  : '<div class="small muted">No presets yet. Save one from the Start a raid screen.</div>');
 
 // ---------- views ----------
-function raidCard(g) {
-  const a = g.active;
+function raidCard(title, a) {
   const total = a.enabled.reduce((s, k) => s + a.targets[k], 0);
   const have = a.enabled.reduce((s, k) => s + Math.min(a.counts[k], a.targets[k]), 0);
   const p = pct(have, total);
   return `<div class="card tap" data-act="open-raid" data-id="${esc(a.id)}">
     <div class="row between"><span class="pill live">● LIVE</span><span class="small muted countdown" data-end="${a.endsAt}">…</span></div>
     <div class="title ell" style="margin-top:8px">${a.username ? '@' + esc(a.username) : 'X post'}</div>
-    <div class="small muted ell">${esc(g.title)} · ${a.done} raiders done</div>
+    <div class="small muted ell">${esc(title)} · ${a.done} raiders done</div>
     <div class="bar ${p >= 100 ? 'full' : ''}"><i style="width:${p}%"></i></div>
   </div>`;
 }
@@ -290,20 +456,24 @@ function viewHub() {
   if (!h) return '<div class="skel"></div><div class="skel"></div>';
   const live = h.groups.filter((g) => g.active);
   let html = `<h1>🦊 Raid Hub</h1><div class="sub">Hi ${esc(h.user.name)} — pick a raid and let’s go.</div>`;
+  html += `<div class="card"><div class="row between"><div class="grow"><div class="title">🔔 Raid reminders</div>
+    <div class="small muted">Get a private message when a raid starts or is about to end.</div></div>
+    <button class="sw ${h.me.notify ? 'on' : ''}" data-act="notify" aria-label="Toggle raid reminders"></button></div>
+    <div class="small muted" style="margin-top:10px">🦊 You’ve completed <b style="color:var(--text)">${h.me.raidsJoined}</b> raid${h.me.raidsJoined === 1 ? '' : 's'}</div></div>`;
   html += '<h2>Live raids</h2>';
-  html += live.length ? live.map(raidCard).join('') : '<div class="card empty"><b>😴</b>No live raids right now.</div>';
+  html += live.length ? live.map((g) => raidCard(g.title, g.active)).join('') : '<div class="card empty"><b>😴</b>No live raids right now.</div>';
   html += '<h2>Your groups</h2>';
   if (!h.groups.length) {
-    html += `<div class="card empty"><b>🧭</b>No groups yet.<br>Add the bot to your group, then send <code>/app</code> there once.</div>`;
+    html += '<div class="card empty"><b>🧭</b>No groups yet.<br>Add the bot to your group, then send <code>/app</code> there once.</div>';
   } else {
     html += h.groups.map((g) => `<div class="card">
       <div class="row between"><div class="grow"><div class="title ell">${esc(g.title)}</div>
-      <div class="small muted">${g.totalRaids} raid${g.totalRaids === 1 ? '' : 's'} run</div></div>
+      <div class="small muted">${g.totalRaids} raid${g.totalRaids === 1 ? '' : 's'} run${g.upcoming ? ` · 📅 ${g.upcoming} upcoming` : ''}</div></div>
       <span class="pill ${g.role === 'admin' ? '' : 'gray'}">${g.role === 'admin' ? 'Admin' : 'Member'}</span></div>
       <div class="btns" style="margin-top:10px">
         ${g.active ? `<button class="btn sm" data-act="open-raid" data-id="${esc(g.active.id)}">Join raid</button>` : ''}
         ${g.role === 'admin' && !g.active ? `<button class="btn sm" data-act="new-raid" data-chat="${g.id}">🚀 Start raid</button>` : ''}
-        <button class="btn sm ghost" data-act="open-chat" data-id="${g.id}">History</button>
+        <button class="btn sm ghost" data-act="open-chat" data-id="${g.id}">Open</button>
       </div></div>`).join('');
   }
   return html;
@@ -312,9 +482,21 @@ function viewHub() {
 function viewChat() {
   const c = state.chat;
   if (!c) return '<div class="skel"></div><div class="skel"></div>';
+  const admin = c.role === 'admin';
   let html = `<h1>${esc(c.title)}</h1><div class="sub">${c.stats.totalRaids} raids run · ${c.stats.totalRaiders} raider check-ins</div>`;
-  if (c.active) html += '<h2>Live now</h2>' + raidCard({ title: c.title, active: c.active });
-  else if (c.role === 'admin') html += `<div style="margin-top:14px"><button class="btn" data-act="new-raid" data-chat="${c.id}">🚀 Start a raid</button></div>`;
+  if (c.active) html += '<h2>Live now</h2>' + raidCard(c.title, c.active);
+  if (admin) {
+    html += `<div class="btns" style="margin-top:14px">
+      ${c.active ? '' : `<button class="btn" data-act="new-raid" data-chat="${c.id}">🚀 Start a raid</button>`}
+      <button class="btn ${c.active ? '' : 'ghost'}" data-act="new-raid" data-chat="${c.id}" data-sched="1">📅 Schedule</button>
+      <button class="btn ghost" data-act="settings" data-chat="${c.id}">⚙️ Settings</button></div>`;
+  }
+  if (c.scheduled.length) {
+    html += '<h2>📅 Upcoming raids</h2>' + c.scheduled.map((s) => `<div class="card"><div class="row between"><div class="grow">
+      <div class="title ell">${s.username ? '@' + esc(s.username) : 'X post'}</div>
+      <div class="small muted">${esc(when(s.startAt))} · ${durLabel(s.durationMin)}</div></div>
+      ${admin ? `<button class="btn sm ghost" data-act="cancel-sched" data-id="${esc(s.id)}">Cancel</button>` : ''}</div></div>`).join('');
+  }
   html += '<h2>History</h2>';
   if (!c.history.length) html += '<div class="card empty"><b>📜</b>No finished raids yet.</div>';
   html += c.history.map((r) => `<div class="card tap" data-act="open-raid" data-id="${esc(r.id)}">
@@ -328,6 +510,7 @@ function viewRaid() {
   const r = state.raid;
   if (!r) return '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
   const active = r.status === 'active';
+  const admin = r.role === 'admin';
   const total = r.enabled.reduce((s, k) => s + r.targets[k], 0);
   const have = r.enabled.reduce((s, k) => s + Math.min(r.counts[k], r.targets[k]), 0);
   const p = pct(have, total);
@@ -340,7 +523,11 @@ function viewRaid() {
     <div class="row between" style="margin-top:${active ? 8 : 0}px"><span class="muted small">Overall progress</span><b>${p}%</b></div>
     <div class="bar ${p >= 100 ? 'full' : ''}"><i style="width:${p}%"></i></div>
     <div class="small muted" style="margin-top:8px">🦊 ${r.done} completed all actions · ${r.joined} joined</div>
-    <div class="btns" style="margin-top:12px"><button class="btn sm ghost" data-act="link">🐦 View post on X</button></div>
+    <div class="btns" style="margin-top:12px">
+      ${active ? '<button class="btn sm" data-act="guide">▶ Guided mode</button>' : ''}
+      <button class="btn sm ghost" data-act="link">🐦 View post</button>
+      <button class="btn sm ghost" data-act="share">📤 Share</button>
+    </div>
   </div>`;
 
   if (r.note) html += `<div class="card"><div class="small muted">📝 Note from the admins</div><div style="margin-top:4px;white-space:pre-wrap;word-break:break-word">${esc(r.note)}</div></div>`;
@@ -356,74 +543,145 @@ function viewRaid() {
     </div>`;
   }).join('');
   html += '</div>';
-  if (active) html += `<div class="small muted" style="margin:-2px 4px 0">Tap a row to open X and tick it automatically. Tap the circle to tick or untick yourself.</div>`;
+  if (active) html += '<div class="small muted" style="margin:-2px 4px 0">Tap a row to open X and tick it automatically. Tap the circle to tick or untick yourself.</div>';
 
   if (r.templates.length && r.enabled.includes('reply')) {
-    html += `<h2>💬 Comment ideas</h2><div class="card">${r.templates.map((t, i) => `<div class="tpl"><p>${esc(t)}</p>
+    html += `<h2>💬 Comment ideas</h2><div class="card">
+      ${active ? '<button class="btn sm" data-act="random-reply">🎲 Reply with a random one</button>' : ''}
+      ${r.templates.map((t, i) => `<div class="tpl"><p>${esc(t)}</p>
       <div class="btns"><button class="btn sm ghost" data-act="copy" data-i="${i}">Copy</button>${active ? `<button class="btn sm" data-act="reply-tpl" data-i="${i}">Reply with this</button>` : ''}</div></div>`).join('')}</div>`;
   }
 
-  if (r.raiders.length) html += `<h2>Raiders (${r.joined})</h2><div class="chips">${r.raiders.map((n) => `<span class="chip">${esc(n)}</span>`).join('')}</div>`;
+  if (r.feed.length) {
+    html += `<h2>⚡ Live activity</h2><div class="card feed">${r.feed.map((f) =>
+      `<div><span>${f.k === 'done' ? '🦊' : '👋'} <b>${esc(f.n)}</b> ${f.k === 'done' ? 'completed the raid' : 'joined'}</span><span class="muted small">${ago(f.t)}</span></div>`).join('')}</div>`;
+  }
 
-  if (r.role === 'admin' && active) {
+  if (r.raiders.length) {
+    const list = admin && active && r.raidersAdmin ? r.raidersAdmin : r.raiders.map((n) => ({ n }));
+    html += `<h2>Raiders (${r.joined})</h2><div class="chips">${list.map((x) => `<span class="chip">${esc(x.n)}${x.k ? ` <b class="x" data-act="remove" data-k="${esc(x.k)}" data-n="${esc(x.n)}">✕</b>` : ''}</span>`).join('')}</div>`;
+  }
+
+  if (admin) {
     html += `<h2>Admin controls</h2><div class="card"><div class="btns">
-      <button class="btn sm ghost" data-act="extend">⏱ +30 min</button>
+      ${active ? `<button class="btn sm ghost" data-act="extend">⏱ +30 min</button>
       <button class="btn sm ghost" data-act="ping">📣 Ping group</button>
-      <button class="btn sm danger" data-act="end">🏁 End raid</button></div></div>`;
+      <button class="btn sm ghost" data-act="edit">✏️ Edit</button>` : ''}
+      <button class="btn sm ghost" data-act="copy-report">📋 Copy report</button>
+      <button class="btn sm ghost" data-act="post-report">📊 Post report</button>
+      ${active ? '<button class="btn sm danger" data-act="end">🏁 End raid</button>' : ''}</div></div>`;
   }
   return html;
 }
 
-function viewCreate() {
-  const groups = (state.hub ? state.hub.groups : []).filter((g) => g.role === 'admin' && !g.active);
-  if (!groups.length) {
-    return `<h1>Start a raid</h1><div class="card empty"><b>🔒</b>You need to be an admin of a group with no live raid.<br>Send <code>/app</code> in your group once so it shows up here.</div>`;
+function viewGuide() {
+  const r = state.raid, g = state.guide;
+  if (!r) return '<div class="skel"></div>';
+  const steps = r.enabled, n = steps.length;
+  if (g.i >= n) {
+    const all = r.me.done;
+    return `<div class="center"><div class="big">${all ? '🎉' : '🦊'}</div>
+      <h1>${all ? 'All done!' : 'Nice work!'}</h1>
+      <div class="sub">${all ? 'Thanks for raiding. You’re counted in the group post.' : 'You skipped a few steps. You can finish them from the raid page.'}</div>
+      <div class="btns" style="margin-top:22px"><button class="btn" data-act="share">📤 Share this raid</button>
+      <button class="btn ghost" data-act="guide-back">Back to the raid</button></div></div>`;
   }
-  const sel = state.createChat;
-  return `<h1>🚀 Start a raid</h1><div class="sub">Posts and pins the raid in your group.</div>
-  <label>Group</label>
-  <select id="f-chat">${groups.map((g) => `<option value="${g.id}" ${g.id === sel ? 'selected' : ''}>${esc(g.title)}</option>`).join('')}</select>
-  <label>X post link</label>
-  <input id="f-link" type="url" inputmode="url" placeholder="https://x.com/username/status/123…" autocomplete="off">
-  <label>Duration</label>
-  <select id="f-dur"><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120" selected>2 hours</option><option value="240">4 hours</option><option value="720">12 hours</option><option value="1440">24 hours</option></select>
-  <label>Targets (0 turns an action off)</label>
-  <div class="grid2">
-    <div><div class="small muted">❤️ Likes</div><input id="t-like" type="number" inputmode="numeric" min="0" value="100"></div>
-    <div><div class="small muted">🔁 Retweets</div><input id="t-retweet" type="number" inputmode="numeric" min="0" value="50"></div>
-    <div><div class="small muted">💬 Comments</div><input id="t-reply" type="number" inputmode="numeric" min="0" value="50"></div>
-    <div><div class="small muted">👤 Follows</div><input id="t-follow" type="number" inputmode="numeric" min="0" value="50"></div>
-  </div>
-  <label>Note for raiders (optional)</label>
-  <textarea id="f-note" maxlength="300" placeholder="e.g. Be friendly, add your own words!"></textarea>
-  <label>Comment ideas (optional, one per line)</label>
-  <textarea id="f-tpl" placeholder="LFG 🦊🚀&#10;Fox Inu is going to the moon 🌕"></textarea>
-  <div class="toggle"><input id="f-pin" type="checkbox" checked><span>Pin the raid message in the group</span></div>
-  <div style="margin-top:18px"><button class="btn" id="launch-fallback" data-act="submit">🚀 Launch raid</button></div>`;
+  const a = steps[g.i], m = ACT[a];
+  const dots = steps.map((s, k) => `<i class="${k < g.i ? 'ok' : k === g.i ? 'cur' : ''}"></i>`).join('');
+  let body = '';
+  if (a === 'reply' && g.tpl) {
+    body = `<div class="sugg">${esc(g.tpl)}</div>
+      <div class="btns"><button class="btn sm ghost" data-act="g-rand">🎲 Another</button><button class="btn sm ghost" data-act="g-copy">Copy</button></div>`;
+  }
+  return `<div class="center"><div class="dots">${dots}</div><div class="big">${m.e}</div>
+    <h1>Step ${g.i + 1} of ${n}: ${m.l}</h1><div class="sub">${m.d}</div>${body}
+    <div style="margin-top:22px"><button class="btn" data-act="g-open">${a === 'reply' && g.tpl ? '💬 Reply with this' : `${m.e} Open X & ${m.l.toLowerCase()}`}</button></div>
+    <div class="btns" style="margin-top:10px"><button class="btn sm ghost" data-act="g-prev" ${g.i === 0 ? 'disabled' : ''}>← Back</button><button class="btn sm ghost" data-act="g-skip">Skip →</button></div></div>`;
 }
 
-function render() {
+function chatSelect(selected) {
+  const groups = (state.hub ? state.hub.groups : []).filter((g) => g.role === 'admin');
+  return `<select id="f-chat">${groups.map((g) => `<option value="${g.id}" ${g.id === selected ? 'selected' : ''}>${esc(g.title)}${g.active ? ' (raid live)' : ''}</option>`).join('')}</select>`;
+}
+const noteTplFields = (note, tpl) => `
+  <label>Note for raiders (optional)</label>
+  <textarea id="f-note" maxlength="300" placeholder="e.g. Be friendly, add your own words!">${esc(note || '')}</textarea>
+  <label>Comment ideas (optional, one per line)</label>
+  <textarea id="f-tpl" placeholder="LFG 🦊🚀&#10;Fox Inu is going to the moon 🌕">${esc(tpl || '')}</textarea>`;
+
+function viewCreate() {
+  const groups = (state.hub ? state.hub.groups : []).filter((g) => g.role === 'admin');
+  if (state.hub && !groups.length) return '<h1>Start a raid</h1><div class="card empty"><b>🔒</b>You need to be an admin of a group.<br>Send <code>/app</code> in your group once so it shows up here.</div>';
+  if (!state.cform || !state.hub) return '<div class="skel"></div><div class="skel"></div>';
+  const s = state.cform.settings;
+  return `<h1>🚀 Start a raid</h1><div class="sub">Posts in your group now, or at a time you pick.</div>
+  <label>Group</label>${chatSelect(state.createChat)}
+  <label>Preset</label><select id="f-preset">${presetOptions(state.cform.presets)}</select>
+  <label>X post link</label>
+  <input id="f-link" type="url" inputmode="url" placeholder="https://x.com/username/status/123…" autocomplete="off">
+  <label>Start</label>
+  <select id="f-start"><option value="0">Right now</option><option value="10">In 10 minutes</option><option value="30">In 30 minutes</option><option value="60">In 1 hour</option><option value="180">In 3 hours</option><option value="custom">Pick a time…</option></select>
+  <input id="f-when" type="datetime-local" style="display:none;margin-top:8px">
+  <label>Duration</label>${durSelect('f-dur', s.durationMin)}
+  <label>Targets (0 turns an action off)</label>${targetsHtml(s.targets)}
+  ${noteTplFields('', '')}
+  <div class="toggle"><input id="f-pin" type="checkbox" ${s.pin ? 'checked' : ''}><span>Pin the raid message in the group</span></div>
+  <div class="card" style="margin-top:18px"><div class="small muted">Save these settings as a preset for next time</div>
+    <div class="row" style="margin-top:8px"><input id="f-pname" maxlength="30" placeholder="Preset name"><button class="btn sm" data-act="save-preset">Save</button></div></div>
+  <div style="margin-top:18px"><button class="btn" data-act="submit">🚀 Launch raid</button></div>`;
+}
+
+function viewEdit() {
+  const r = state.raid;
+  return `<h1>✏️ Edit raid</h1><div class="sub">Changes show up in the group post right away.</div>
+  <label>Targets (0 turns an action off)</label>${targetsHtml(r.targets)}
+  ${noteTplFields(r.note, r.templates.join('\n'))}
+  <div style="margin-top:18px"><button class="btn" data-act="save-edit">💾 Save changes</button></div>`;
+}
+
+function viewSettings() {
+  const c = state.cform;
+  if (!c) return '<div class="skel"></div><div class="skel"></div>';
+  const s = c.settings;
+  const remind = [0, 15, 30, 60, 120];
+  return `<h1>⚙️ Group settings</h1><div class="sub ell">${esc(c.title)} — used by <code>/raid</code> and the app.</div>
+  <label>Default duration</label>${durSelect('f-dur', s.durationMin)}
+  <label>Default targets</label>${targetsHtml(s.targets)}
+  <label>Automatic reminders</label>
+  <select id="f-remind">${remind.map((m) => `<option value="${m}" ${m === s.autoRemindMin ? 'selected' : ''}>${m ? 'Every ' + durLabel(m) : 'Off'}</option>`).join('')}</select>
+  <div class="small muted" style="margin:6px 2px 0">The bot posts a reminder while a raid is running. It stops once all targets are reached.</div>
+  <div class="toggle"><input id="f-pin" type="checkbox" ${s.pin ? 'checked' : ''}><span>Pin raid messages by default</span></div>
+  <h2>Presets</h2><div class="card" id="presets-list">${presetList(c.presets)}</div>
+  <div style="margin-top:18px"><button class="btn" data-act="save-settings">💾 Save settings</button></div>`;
+}
+
+function viewError() {
+  const d = state.errorData || {};
+  return `<div class="card empty"><b>⚠️</b>${esc(state.error || 'Something went wrong')}
+    <div class="btns" style="margin-top:14px">${d.joinUrl ? `<button class="btn sm" data-act="join" data-url="${esc(d.joinUrl)}">Join the group</button>` : ''}<button class="btn sm ghost" data-act="home">Back to hub</button></div></div>`;
+}
+
+function render(force) {
+  if (FORM_VIEWS.has(state.view) && !force) return;
   let html;
-  if (state.view === 'hub') html = viewHub();
-  else if (state.view === 'chat') html = viewChat();
-  else if (state.view === 'raid') html = viewRaid();
-  else if (state.view === 'create') html = viewCreate();
-  else if (state.view === 'error') html = `<div class="card empty"><b>⚠️</b>${esc(state.error || 'Something went wrong')}<div class="btns" style="margin-top:14px"><button class="btn sm" data-act="home">Back to hub</button></div></div>`;
-  else html = '<div class="skel"></div><div class="skel"></div>';
-
-  if (state.view === 'create') {
-    // do not wipe what the user is typing
-    if (!document.getElementById('f-link')) $app.innerHTML = html;
-  } else {
-    const y = window.scrollY;
-    $app.innerHTML = html;
-    window.scrollTo(0, y);
+  switch (state.view) {
+    case 'hub': html = viewHub(); break;
+    case 'chat': html = viewChat(); break;
+    case 'raid': html = viewRaid(); break;
+    case 'guide': html = viewGuide(); break;
+    case 'create': html = viewCreate(); break;
+    case 'edit': html = viewEdit(); break;
+    case 'settings': html = viewSettings(); break;
+    case 'error': html = viewError(); break;
+    default: html = '<div class="skel"></div><div class="skel"></div>';
   }
+  const y = FORM_VIEWS.has(state.view) ? 0 : window.scrollY;
+  $app.innerHTML = html;
+  window.scrollTo(0, y);
 
-  // main button for raid view
-  if (state.view === 'raid' && state.raid && state.raid.status === 'active') {
-    if (state.raid.me.done) setMain(null); else setMain('✅ I RAIDED', markDone);
-  } else if (state.view !== 'create') setMain(null);
+  if (state.view === 'raid') {
+    if (state.raid && state.raid.status === 'active' && !state.raid.me.done) setMain('✅ I RAIDED', markDone); else setMain(null);
+  } else if (!FORM_VIEWS.has(state.view)) setMain(null);
   tickCountdowns();
 }
 
@@ -438,33 +696,60 @@ setInterval(tickCountdowns, 1000);
 const handlers = {
   'open-raid': (d) => openRaid(d.id, state.view === 'chat' ? () => openChat(state.chat.id) : showHub),
   'open-chat': (d) => openChat(Number(d.id)),
-  'new-raid': (d) => openCreate(Number(d.chat), state.view === 'chat' ? () => openChat(state.chat.id) : showHub),
+  'new-raid': (d, el) => {
+    const back = state.view === 'chat' ? () => openChat(state.chat.id) : showHub;
+    openCreate(Number(d.chat), back).then(() => { if (d.sched && $('f-start')) { $('f-start').value = '60'; onStartChange(); } });
+  },
+  settings: (d) => openSettings(Number(d.chat)),
+  'cancel-sched': (d) => confirmBox('Cancel this scheduled raid?', async () => {
+    try { await api(`/api/schedule/${d.id}/cancel`, 'POST', {}); toast('Cancelled'); state.chat = await api('/api/chat/' + state.chat.id); render(); } catch (e) { toast(e.message); }
+  }),
+  notify: () => toggleNotify(),
   link: () => openExternal(state.raid.link),
+  share: () => shareRaid(),
+  guide: () => openGuide(),
+  'guide-back': () => backToRaid(),
+  'g-open': () => guideOpen(),
+  'g-skip': () => { state.guide.i++; state.guide.tpl = randTpl(); render(); },
+  'g-prev': () => { if (state.guide.i > 0) { state.guide.i--; state.guide.tpl = randTpl(); render(); } },
+  'g-rand': () => { state.guide.tpl = randTpl(); render(); },
+  'g-copy': () => copyText(state.guide.tpl),
   act: (d) => doAction(d.a, true),
   tick: (d) => doAction(d.a, false),
   copy: (d) => copyText(state.raid.templates[Number(d.i)]),
-  'reply-tpl': (d) => {
-    const t = state.raid.templates[Number(d.i)];
-    openExternal(state.raid.urls.reply + '&text=' + encodeURIComponent(t));
-    setAction('reply', true);
-  },
+  'reply-tpl': (d) => replyWith(state.raid.templates[Number(d.i)]),
+  'random-reply': () => { const t = randTpl(); if (t) replyWith(t); },
   extend: () => adminCall('extend', { minutes: 30 }, 'Added 30 minutes ⏱'),
   ping: () => adminCall('ping', {}, 'Group pinged 📣'),
+  edit: () => openEdit(),
   end: () => confirmBox('End this raid now?', () => adminCall('end', {}, 'Raid closed 🏁')),
-  submit: () => submitRaid(),
+  remove: (d) => confirmBox(`Remove ${d.n} from this raid? They will not be able to rejoin.`, () => adminCall('remove', { key: d.k }, 'Removed')),
+  'copy-report': () => copyText(state.raid.report),
+  'post-report': () => confirmBox('Post the raid report in the group?', () => adminCall('report', {}, 'Report posted 📊')),
+  'save-preset': () => savePreset(),
+  'del-preset': (d) => confirmBox('Delete this preset?', () => deletePreset(d.id)),
+  'save-edit': () => submitEdit(),
+  'save-settings': () => submitSettings(),
+  submit: () => submitCreate(),
+  join: (d) => { try { tg.openTelegramLink(d.url); } catch (e) { openExternal(d.url); } },
   home: () => showHub()
 };
 $app.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
-  if (!el) return;
+  if (!el || el.disabled) return;
   const fn = handlers[el.dataset.act];
-  if (fn) fn(el.dataset);
+  if (fn) fn(el.dataset, el);
+});
+$app.addEventListener('change', (e) => {
+  if (e.target.id === 'f-chat') onCreateChatChange();
+  else if (e.target.id === 'f-preset') onPresetChange();
+  else if (e.target.id === 'f-start') onStartChange();
 });
 
 // ---------- boot ----------
 function boot() {
   if (!tg || !tg.initData) {
-    $app.innerHTML = `<div class="card empty"><b>🦊</b>Please open the Raid Hub from inside Telegram.<div class="small" style="margin-top:8px">Open your bot and tap <b>Raid Hub</b>, or use the <b>📱 Open Raid App</b> button on a raid post.</div></div>`;
+    $app.innerHTML = '<div class="card empty"><b>🦊</b>Please open the Raid Hub from inside Telegram.<div class="small" style="margin-top:8px">Open your bot and tap <b>Raid Hub</b>, or use the <b>📱 Open Raid App</b> button on a raid post.</div></div>';
     return;
   }
   try { tg.ready(); tg.expand(); if (tg.disableVerticalSwipes) tg.disableVerticalSwipes(); } catch (e) {}
